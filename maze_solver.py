@@ -6,108 +6,130 @@ Created on Sat Nov 28 21:18:25 2026
 """
 
 import numpy as np
-from numpy.typing import NDArray
 import a_star
-from collections import defaultdict
-from maze_env import make_maze, plot_maze
-
-
-def find_exit(maze: NDArray[np.bool_]):
-    dimension = maze.shape[1]
-    for i in range(dimension):
-        if not maze[dimension-1,i]:
-            return (dimension-1,i)
-        if not maze[0,i]:
-            return (0,i)
-        if not maze[i,dimension-1]:
-            return (i, dimension-1)
-        if not maze[i,0]:
-            return (i,0)
-
-def valid_moves(maze:NDArray[np.bool_], position):
-    moves = []
-    if maze[position[0], position[1] +1]== False:
-        moves.append((position[0], position[1] + 1))
-    if maze[position[0], position[1] -1]== False:
-        moves.append((position[0], position[1] - 1))
-    if maze[position[0]+1, position[1]] == False:
-        moves.append((position[0]+1, position[1]))
-    if maze[position[0]-1, position[1]] == False:
-        moves.append((position[0]-1, position[1]))
-    return moves
-
-maze, start = make_maze(n=6001)
-
-
-def get_cost_function(goal):
-    """
-        Estimates the cost to the exit by summing the difference on both axes.
-    """
-    return lambda x: np.abs(x[1] - goal[1]) + np.abs(x[0] - goal[0])
-
-
-def reconstruct_path(came_from, current):
-    """
-        Reconstructs the shortest path by looping over each nodein the path.
-        Takes the best previous item found and ads it to the front of the path.
-        Takes the list of 
-    """
-    total_path = [np.array([current[0], current[1]])]
-    while current in came_from.keys():
-        current = came_from.get(current)
-        total_path.insert(0,np.array([current[0], current[1]]))
-    
-    return np.array(total_path)
-
-def search(maze,start : (int, int),goal, cost_fun):
-    """
-        Implementation of a* algorithm, a variant of dijkstra's algorithm with a heuristic.
-        It looks at all the available moves, checks which one has the lowest score and assigns a score to the next moves.
-        The scores is a sum of cost_fun and the amount of moves needed to reach the tile.
-        If it finds a shorter path (which shouldnt happen if the heuristic is consistent) it updates the value.
-    """
-    start = tuple(start)
-    goal = tuple(goal)
-    open_set = {start}
-    came_from = {}
-    
-    score = defaultdict(lambda: np.inf)
-    score[start] = 0
-    
-    f_score = defaultdict(lambda: np.inf)
-    f_score[start] = cost_fun(start)
-    
-    while bool(open_set):
-        current = None
-        lowest_score = np.inf
-        for location in open_set:
-            if (score1:= f_score[location]) and score1 <= lowest_score:
-                current = location
-                lowest_score = score1
-        if current == goal:
-            return reconstruct_path(came_from, current)
-        if current in open_set:
-            open_set.remove(current)
-        for move in valid_moves(maze,current):
-            g_score = score[current] + 1
-            if g_score < score[move]:
-                came_from[move] = current
-                score[move] = g_score
-                f_score[move] = g_score + cost_fun(move)
-                open_set.add(move)
-    return False
-
-def way_out(maze, start):
-    if maze.shape[0] > 25:
-        return a_star.a_star(maze,start)
-    else:
-        maze_exit = find_exit(maze)
-        return search(maze,start, maze_exit, get_cost_function(maze_exit))
-        
 import time
-start_time = time.perf_counter()
-path = way_out(maze,start)
-end = time.perf_counter()
-print(end-start_time)
+import matplotlib.pyplot as plt
+from maze_algorithms import find_exit, astar_search, get_cost_function, best_first_search, bfs_search
+from maze_env import plot_maze
 
-fig = plot_maze(maze,start, path=path)
+
+def way_out(maze, start, mode="astar"):
+    """
+        Finds the path from start to the exit of the maze.
+        Returns a list with all indices on the path.
+    """
+    if mode == "bfs":
+        return a_star.breadth_first_search(maze,start)
+    if mode == "bfspy":
+        maze_exit = find_exit(maze)
+        return bfs_search(maze,start, maze_exit)
+    if mode == "greedy":
+        return a_star.best_first_search(maze,start)
+    if mode == "greedypy":
+        maze_exit = find_exit(maze)
+        return best_first_search(maze,start, maze_exit, get_cost_function(maze_exit))
+    if mode == "astar":
+        return a_star.a_star(maze,start)
+    if mode == "astarpy":
+        maze_exit = find_exit(maze)
+        return astar_search(maze,start, maze_exit, get_cost_function(maze_exit))
+        
+def check_path(maze,start,path):
+    """
+        Does a few checks on the path:
+            Check whether all visited cells are not walls.
+            Check whether the path starts at the starting point and ends at an exit.
+            Check whether the distance straveled between two spaces is always 1.
+        Returns True if the path is valid and False otherwise.
+            
+    """
+    ## Check if the path starts at 'start'
+    if not (start==path[0]).all():
+        print("Path does not start at the starting point.")
+        return False
+    ## Find the end and check if the path ends there
+    end = find_exit(maze)
+    if not (end == path[-1]).all():
+        print("Path does not end at the exit of the maze")
+        return False
+    ## Check if all visited cells are False in 'maze'
+    visited_cells = maze[tuple(path.T)]
+    if visited_cells.any():
+        print("Visited cells that are not open spaces")
+        return False
+    ## We need to convert to i64 to prevent any overflow errors.
+    path = np.asarray(path, dtype=np.int64)
+    ## Compare the current location with the previous to see if the distance is one.
+    ## For all coordinates in the path.
+    previous = None
+    for location in path:
+        if not previous is None and not (np.abs(previous[0] - location[0]) + np.abs(previous[1] - location[1]) <= 1):
+            print((np.abs(previous[0] - location[0]) + np.abs(previous[1] - location[1])))
+            print(previous,location)
+            print("Distance between two points is not equal to 1")
+            return False
+        previous = location
+    return True
+
+def profiling(maze_size, repeats, rng):
+    modes = ["astar","bfs","greedy","astarpy","bfspy","greedypy"]
+    total_time = {"astar":0, "bfs":0,"greedy":0,"astarpy":0, "bfspy":0,"greedypy":0}
+    for _ in range(repeats):
+        # Create a maze with size n
+        maze, start = a_star.make_maze(maze_size,rng)
+        for mode in modes:
+            # Keep track of the starting time.
+            s = time.perf_counter()
+            # Find a path to the exit.
+            way_out(maze,start, mode)
+            # Check the time needed to compute the path.
+            end = time.perf_counter()
+            ellapsed_time = end - s
+            # Check whether 
+            
+            total_time[mode] += ellapsed_time/repeats
+    return total_time
+        
+    
+def run_maze_solver(n,rng):
+    # Create a maze with size n
+    maze, start = a_star.make_maze(n,rng)
+    # Keep track of the starting time.
+    start_time = time.perf_counter()
+    # Find a path to the exit.
+    path = way_out(maze,start, "bfspy")
+    # Check the time needed to compute the path.
+    end = time.perf_counter()
+    # Check whether 
+    valid = "valid" if check_path(maze,start,path) else "invalid"
+    print(f"found {valid} path in {end-start_time} seconds")
+    # show the path.
+    plot_maze(maze,start, path=path)
+    
+def time_complexity(repeats, rng):
+    sizes = [11,31,71,101,201,401,701,1001]
+    mean_times = {"greedy":[],"astar":[],"bfs":[],"greedypy":[],"bfspy": [], "astarpy":[]}
+    for size in sizes:
+        results = profiling(size, repeats, rng)
+        for key,value in results.items():
+            mean_times[key].append(value)
+    fig, ax = plt.subplots()
+    ax.plot(sizes,mean_times["greedy"], label="Best first search")
+    ax.plot(sizes,mean_times["astar"], label= "A* search")
+    ax.plot(sizes,mean_times["bfs"], label= "breadth first search")
+    ax.plot(sizes,mean_times["greedypy"], label="Best first search (python)")
+    ax.plot(sizes,mean_times["astarpy"], label= "A* search (python)")
+    ax.plot(sizes,mean_times["bfspy"], label= "breadth first search (python)")
+    ax.legend()
+    ax.semilogy()
+    fig.show()
+    
+    
+    
+##maze_size = 501
+##repeats = 20
+##mean_time = profiling(maze_size, repeats)
+##print(f"Took an average of {mean_time:.2e} seconds on a maze of size {maze_size} with {repeats} trials")
+rng = np.random.default_rng()
+time_complexity(5, rng)
+#run_maze_solver(1001,rng)
