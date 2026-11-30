@@ -1,21 +1,19 @@
 use pyo3::prelude::*;
 
-/// A Python module implemented in Rust.
 #[pymodule]
 mod a_star {
     use super::*;
     use numpy::{
-        IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray2, PyUntypedArrayMethods,
+        IntoPyArray, PyArray1, PyArray2, PyArrayMethods, PyUntypedArrayMethods,
         ndarray::{Array2, ArrayViewMut2, s},
-        random::BitGenerator,
     };
     use pyo3::exceptions::PyValueError;
+    use rand::{Rng, RngExt, SeedableRng, rngs::StdRng};
     use std::{
         cmp::Reverse,
-        collections::{HashMap, HashSet, VecDeque},
-        ops::BitAnd,
+        collections::{HashMap, VecDeque},
     };
-
+    /// computes the solution to a maze use the a* algorithm
     #[pyfunction]
     fn a_star<'py>(
         py: Python<'py>,
@@ -257,35 +255,50 @@ mod a_star {
     }
 
     #[pyfunction]
+    #[pyo3(signature = (n,seed=None))]
     fn make_maze<'py>(
         py: Python<'py>,
         n: usize,
-        rng: &Bound<'_, PyAny>,
+        seed: Option<u64>,
     ) -> PyResult<(Bound<'py, PyArray2<bool>>, Bound<'py, PyArray1<i64>>)> {
         if n & 1 != 1 || n <= 5 {
             return Err(PyValueError::new_err("Size must be odd and above 5"));
         }
+
+        let mut rng = if let Some(seed_num) = seed {
+            StdRng::seed_from_u64(seed_num)
+        } else {
+            rand::make_rng()
+        };
+
         let maze = PyArray2::<bool>::zeros(py, [n, n], false);
 
         let mut maze_view = maze.readwrite();
         let mut array = maze_view.as_array_mut();
 
+        // Create outer walls
         for i in 0..n {
             array[[i, 0]] = true;
             array[[i, n - 1]] = true;
             array[[0, i]] = true;
             array[[n - 1, i]] = true;
         }
+
+        // Generate maze
         {
             let mut interior = array.slice_mut(s![1..n - 1, 1..n - 1]);
-            split_maze_inner(&mut interior, rng)?;
+            split_maze_inner(&mut interior, &mut rng);
         }
-        delete_walls(&mut array, rng, 0.1)?;
-        make_exit(&mut array, rng)?;
-        let start = get_start_location(py, &mut array, rng)?;
-        return Ok((maze, start));
+
+        delete_walls(&mut array, &mut rng, 0.1);
+        make_exit(&mut array, &mut rng)?;
+
+        let start = get_start_location(py, &mut array, &mut rng)?;
+
+        Ok((maze, start))
     }
-    fn split_maze_inner(maze: &mut ArrayViewMut2<bool>, rng: &Bound<'_, PyAny>) -> PyResult<()> {
+
+    fn split_maze_inner<R: Rng>(maze: &mut ArrayViewMut2<bool>, rng: &mut R) {
         // Each entry represents (y_start, y_end, x_start, x_end)
         let mut stack = vec![(0, maze.nrows(), 0, maze.ncols())];
 
@@ -300,13 +313,8 @@ mod a_star {
             if xdim >= ydim {
                 // Vertical split
 
-                let random_x = rng
-                    .call_method1("integers", (0, (xdim - 1) / 2))?
-                    .extract::<usize>()?;
-
-                let random_y = rng
-                    .call_method1("integers", (0, (ydim + 1) / 2))?
-                    .extract::<usize>()?;
+                let random_x = rng.random_range(0..(xdim - 1) / 2);
+                let random_y = rng.random_range(0..(ydim + 1) / 2);
 
                 let xsplit = x0 + 1 + 2 * random_x;
                 let pos = y0 + 2 * random_y;
@@ -323,13 +331,8 @@ mod a_star {
             } else {
                 // Horizontal split
 
-                let random_y = rng
-                    .call_method1("integers", (0, (ydim - 1) / 2))?
-                    .extract::<usize>()?;
-
-                let random_x = rng
-                    .call_method1("integers", (0, (xdim + 1) / 2))?
-                    .extract::<usize>()?;
+                let random_y = rng.random_range(0..(ydim - 1) / 2);
+                let random_x = rng.random_range(0..(xdim + 1) / 2);
 
                 let ysplit = y0 + 1 + 2 * random_y;
                 let pos = x0 + 2 * random_x;
@@ -344,14 +347,9 @@ mod a_star {
                 stack.push((y0, ysplit, x0, x1));
             }
         }
-
-        Ok(())
     }
-    fn delete_walls(
-        maze: &mut ArrayViewMut2<bool>,
-        rng: &Bound<'_, PyAny>,
-        epsilon: f64,
-    ) -> PyResult<()> {
+
+    fn delete_walls<R: Rng>(maze: &mut ArrayViewMut2<bool>, rng: &mut R, epsilon: f64) {
         let (ydim, xdim) = maze.dim();
 
         for r in 1..ydim - 1 {
@@ -359,22 +357,18 @@ mod a_star {
                 if maze[[r, c]]
                     && ((!maze[[r - 1, c]] && !maze[[r + 1, c]])
                         || (!maze[[r, c - 1]] && !maze[[r, c + 1]]))
+                    && rng.random::<f64>() < epsilon
                 {
-                    let random = rng.call_method0("random")?.extract::<f64>()?;
-
-                    if random < epsilon {
-                        maze[[r, c]] = false;
-                    }
+                    maze[[r, c]] = false;
                 }
             }
         }
-
-        Ok(())
     }
-    fn get_start_location<'py>(
+
+    fn get_start_location<'py, R: Rng>(
         py: Python<'py>,
         maze: &mut ArrayViewMut2<bool>,
-        rng: &Bound<'_, PyAny>,
+        rng: &mut R,
     ) -> PyResult<Bound<'py, PyArray1<i64>>> {
         let (ydim, xdim) = maze.dim();
 
@@ -382,15 +376,12 @@ mod a_star {
             return Err(PyValueError::new_err("Maze must be at least 3x3"));
         }
 
-        // Determine centre
         let c = (ydim - 1) / 2;
 
-        // Check whether centre is free
         if !maze[[c, c]] {
             return Ok(PyArray1::from_vec(py, vec![c as i64, c as i64]));
         }
 
-        // Find free locations in surrounding 3x3 area
         let mut free_locations: Vec<(i64, i64)> = Vec::new();
 
         for r in (c - 1)..=(c + 1) {
@@ -407,17 +398,13 @@ mod a_star {
             ));
         }
 
-        // Randomly select a free location
-        let choice = rng
-            .call_method1("integers", (0, free_locations.len()))?
-            .extract::<usize>()?;
-
+        let choice = rng.random_range(0..free_locations.len());
         let (r, col) = free_locations[choice];
 
         Ok(PyArray1::from_vec(py, vec![r, col]))
     }
 
-    fn make_exit(maze: &mut ArrayViewMut2<bool>, rng: &Bound<'_, PyAny>) -> PyResult<()> {
+    fn make_exit<R: Rng>(maze: &mut ArrayViewMut2<bool>, rng: &mut R) -> PyResult<()> {
         let (ydim, xdim) = maze.dim();
 
         if ydim < 3 || xdim < 3 {
@@ -425,9 +412,8 @@ mod a_star {
         }
 
         // Randomly select a side: 0=left, 1=right, 2=top, 3=bottom
-        let side = rng.call_method1("integers", (0, 4))?.extract::<usize>()?;
+        let side = rng.random_range(0..4);
 
-        // Find all available positions along the selected side
         let mut candidates: Vec<usize> = Vec::new();
 
         match side {
@@ -442,10 +428,7 @@ mod a_star {
                     return Err(PyValueError::new_err("No valid exit position on left side"));
                 }
 
-                let choice = rng
-                    .call_method1("integers", (0, candidates.len()))?
-                    .extract::<usize>()?;
-
+                let choice = rng.random_range(0..candidates.len());
                 maze[[candidates[choice], 0]] = false;
             }
 
@@ -462,10 +445,7 @@ mod a_star {
                     ));
                 }
 
-                let choice = rng
-                    .call_method1("integers", (0, candidates.len()))?
-                    .extract::<usize>()?;
-
+                let choice = rng.random_range(0..candidates.len());
                 maze[[candidates[choice], xdim - 1]] = false;
             }
 
@@ -480,10 +460,7 @@ mod a_star {
                     return Err(PyValueError::new_err("No valid exit position on top side"));
                 }
 
-                let choice = rng
-                    .call_method1("integers", (0, candidates.len()))?
-                    .extract::<usize>()?;
-
+                let choice = rng.random_range(0..candidates.len());
                 maze[[0, candidates[choice]]] = false;
             }
 
@@ -500,10 +477,7 @@ mod a_star {
                     ));
                 }
 
-                let choice = rng
-                    .call_method1("integers", (0, candidates.len()))?
-                    .extract::<usize>()?;
-
+                let choice = rng.random_range(0..candidates.len());
                 maze[[ydim - 1, candidates[choice]]] = false;
             }
         }
